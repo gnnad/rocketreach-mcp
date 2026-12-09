@@ -1,0 +1,7 @@
+.venv/
+data/
+data_test/
+.env
+__pycache__/
+*.egg-info/
+rocketreach_session.json

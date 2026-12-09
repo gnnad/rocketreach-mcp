@@ -1,0 +1,15 @@
+services:
+  rocketreach-mcp:
+    build: .
+    image: rocketreach-mcp:latest
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "${MCP_PORT:-8000}:8000"
+    volumes:
+      - rr_data:/data        # session file + debug snapshots
+    shm_size: "1gb"          # Chromium needs a bigger /dev/shm
+    init: true
+
+volumes:
+  rr_data:
