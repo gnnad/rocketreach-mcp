@@ -46,6 +46,7 @@ Endpoints: `/mcp` (streamable HTTP) and `/health`. `/mcp` needs the bearer token
 
 | Tool | Purpose |
 |---|---|
+| `get_filter_values` | accepted filter values (location/metro presets, industries, departments...); `field` and `search` narrow it, e.g. `search="chicago"` -> `IL > Chicago Area` |
 | `crawl_contacts` | crawl and **block until done**, returning the contacts |
 | `check_session` | is the saved login still valid |
 | `upload_session` | install a storage_state JSON on a remote server |

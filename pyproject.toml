@@ -20,3 +20,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rocketreach_mcp"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills" = "rocketreach_mcp/skills"

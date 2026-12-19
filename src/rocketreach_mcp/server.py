@@ -3,8 +3,9 @@ import asyncio
 import json
 import logging
 import os
+import re
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from mcp.server.fastmcp import Context, FastMCP
 
@@ -17,11 +18,16 @@ log = logging.getLogger("rocketreach_mcp")
 
 
 def _find_skills_dir() -> Path:
-    for base in (Path(__file__).resolve().parents[2], Path.cwd(), Path("/app")):
-        candidate = base / "skills" / "rocketreach-search"
-        if candidate.is_dir():
+    here = Path(__file__).resolve().parent
+    # packaged copy (wheel) first, then the repo checkout / Docker /app
+    for candidate in (here / "skills" / "rocketreach-search",
+                      here.parents[1] / "skills" / "rocketreach-search",
+                      Path.cwd() / "skills" / "rocketreach-search",
+                      Path("/app") / "skills" / "rocketreach-search"):
+        if (candidate / "SKILL.md").is_file():
             return candidate
-    return Path(__file__).resolve().parents[2] / "skills" / "rocketreach-search"
+    log.warning("rocketreach-search skill files not found; filter guide tools will be empty")
+    return here / "skills" / "rocketreach-search"
 
 
 _SKILLS_DIR = _find_skills_dir()
@@ -33,8 +39,12 @@ mcp = FastMCP(
         "(location, role, department, management_levels, industry, grade) or an explicit `url`, "
         "up to `limit` contacts (default 100), and returns the contacts when done (or the contacts "
         "gathered so far if it fails / hits max_seconds; check `status` and `next_start` to continue). "
-        "Read the MCP resource `rocketreach://filters` for the full list of supported industry, "
-        "department, management_levels, and location preset values. "
+        "Before building `filters`, call `get_filter_values` to get the exact accepted values "
+        "(location presets such as US states / metro areas like 'NY > New York Area', countries, "
+        "industries, departments, management levels, grades); pass `field` and/or `search` "
+        "(e.g. field='location', search='Chicago') to keep the answer short. "
+        "The same content is also available as the resources `rocketreach://skill` and "
+        "`rocketreach://filters` and the prompt `rocketreach_search`. "
         "If the session is invalid, the operator must run `rocketreach-mcp save-session` "
         "and install the file (or call upload_session)."
     ),
@@ -51,7 +61,90 @@ def get_filter_presets() -> str:
 @mcp.resource("rocketreach://skill", mime_type="text/markdown")
 def get_search_skill() -> str:
     """Usage guide for choosing RocketReach search filters with crawl_contacts."""
-    return (_SKILLS_DIR / "SKILL.md").read_text(encoding="utf-8")
+    return _read_skill_file("SKILL.md")
+
+
+def _read_skill_file(name: str) -> str:
+    path = _SKILLS_DIR / name
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return f"(missing skill file: {path})"
+
+
+FilterField = Literal["location", "industry", "department", "management_levels", "grade"]
+_BACKTICKED = re.compile(r"`([^`]+)`")
+
+
+def _filter_sections() -> Dict[str, str]:
+    """Split references/filters.md into one section per `## field` heading."""
+    sections: Dict[str, str] = {}
+    current = None
+    buf: List[str] = []
+    for line in _read_skill_file("references/filters.md").splitlines():
+        m = re.match(r"^## `([^`]+)`", line)
+        if m:
+            if current:
+                sections[current] = "\n".join(buf).strip()
+            current, buf = m.group(1), [line]
+        elif current:
+            buf.append(line)
+    if current:
+        sections[current] = "\n".join(buf).strip()
+    return sections
+
+
+def _search_section(text: str, term: str) -> List[Dict[str, str]]:
+    """Values in a section that contain `term` (case-insensitive), with their sub-group."""
+    term = term.lower()
+    group = ""
+    hits: List[Dict[str, str]] = []
+    for line in text.splitlines():
+        if line.startswith("### "):
+            group = line[4:].strip()
+            continue
+        values = _BACKTICKED.findall(line) if (line.startswith("- ") or line.startswith("`")) else []
+        if line.startswith("- "):
+            values = values[:1]   # "- `A` — description": only the value itself
+        for v in values:
+            if term in v.lower() or (group and term in group.lower()):
+                hits.append({"value": v, "group": group})
+    return hits
+
+
+@mcp.prompt(name="rocketreach_search")
+def rocketreach_search_prompt() -> str:
+    """How to build `filters` for crawl_contacts, with every accepted preset value."""
+    return _read_skill_file("SKILL.md") + "\n\n" + _read_skill_file("references/filters.md")
+
+
+@mcp.tool()
+def get_filter_values(field: Optional[FilterField] = None, search: Optional[str] = None) -> Dict[str, Any]:
+    """Return the accepted values for crawl_contacts `filters` - call this before crawling.
+
+    - No arguments: the usage guide plus the list of fields (no long value lists).
+    - field: one of location, industry, department, management_levels, grade -> all values of that
+      field (location = US states like 'California, US', metro areas like 'IL > Chicago Area',
+      Canadian provinces/metros, countries by continent; free text like 'New York, NY' also works).
+    - search: case-insensitive substring, e.g. 'chicago', 'legal', 'bank' -> only matching values
+      (across all fields, or within `field` if given). Use the returned `value` verbatim in filters.
+    `role` (job title), `keyword` and `employer` are free text and have no preset list.
+    """
+    sections = _filter_sections()
+    if field is not None and field not in sections:
+        return {"error": f"unknown field {field!r}", "fields": sorted(sections)}
+    if search:
+        targets = [field] if field else list(sections)
+        matches = {f: hits for f in targets if (hits := _search_section(sections[f], search))}
+        result: Dict[str, Any] = {"search": search, "matches": matches}
+        if not matches:
+            result["hint"] = ("no preset matches; location accepts free text such as 'Chicago, IL', "
+                              "try a shorter term, or call with only `field` to see every value")
+        return result
+    if field:
+        return {"field": field, "values": sections[field]}
+    return {"guide": _read_skill_file("SKILL.md"), "fields": sorted(sections),
+            "next": "call get_filter_values(field=...) or get_filter_values(search=...) for the values"}
 
 
 @mcp.tool()
@@ -102,7 +195,8 @@ async def crawl_contacts(
 ) -> Dict[str, Any]:
     """Crawl RocketReach people-search results and return the contacts. Blocks until finished.
 
-    Provide `filters` (preferred) or a raw RocketReach `url`:
+    Provide `filters` (preferred) or a raw RocketReach `url`. Call `get_filter_values` first to get
+    the exact preset strings (e.g. location 'IL > Chicago Area', industry names).
     - filters: dict with any of:
       - location (geo[]): string or list, e.g. "United States", "New York, NY"
       - role (current_title[]): job title(s), e.g. "CEO", "General Counsel"

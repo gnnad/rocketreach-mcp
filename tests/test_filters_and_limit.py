@@ -84,5 +84,23 @@ class LimitAndServerTests(unittest.TestCase):
         self.assertIn("crawl_contacts", skill_doc)
 
 
+
+
+class FilterValuesToolTests(unittest.TestCase):
+    def test_search_finds_metro_area_preset(self) -> None:
+        result = server.get_filter_values(search="chicago")
+        values = [m["value"] for m in result["matches"]["location"]]
+        self.assertIn("IL > Chicago Area", values)
+
+    def test_field_returns_section_and_unknown_field_errors(self) -> None:
+        self.assertIn("C-Level", server.get_filter_values(field="management_levels")["values"])
+        self.assertIn("error", server.get_filter_values(field="nope"))
+
+    def test_no_args_returns_guide(self) -> None:
+        result = server.get_filter_values()
+        self.assertIn("crawl_contacts", result["guide"])
+        self.assertIn("location", result["fields"])
+
+
 if __name__ == "__main__":
     unittest.main()
